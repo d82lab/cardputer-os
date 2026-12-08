@@ -40,6 +40,11 @@ static std::string s_targetName;
 static bool        s_connectPending = false;
 static uint32_t    s_secureStart = 0;
 static uint32_t    s_retryAt = 0;
+// nem blokkoló (aszinkron) csatlakozás állapota
+static volatile bool s_evConnected = false, s_evConnFail = false;
+static bool        s_connWaiting = false;
+static uint32_t    s_connStart = 0;
+static bool        s_drain = false;   // van még olvasnivaló a node-on
 static uint8_t     s_retries = 0;
 static uint32_t    s_configNonce = 0;
 static uint32_t    s_lastHeartbeat = 0;
@@ -73,6 +78,8 @@ static void fail(const char* why) { s_error = why; touch(); }
 
 // ---------------------------------------------------------------- callbacks
 class ClientCB : public NimBLEClientCallbacks {
+    void onConnect(NimBLEClient*) override { s_evConnected = true; }
+    void onConnectFail(NimBLEClient*, int) override { s_evConnFail = true; }
     void onDisconnect(NimBLEClient*, int) override { s_evDisconnected = true; }
     void onPassKeyEntry(NimBLEConnInfo&) override { s_evNeedPin = true; }
     void onConfirmPasskey(NimBLEConnInfo& ci, uint32_t) override { NimBLEDevice::injectConfirmPasskey(ci, true); }
@@ -505,21 +512,42 @@ static bool setupGatt() {
     return true;
 }
 
+static void connectFailed() {
+    s_connWaiting = false;
+    fail("Nem sikerült csatlakozni (be van kapcsolva a node? a telefon app bontva?)");
+    if (hasSaved() && s_retries < 250) {
+        s_retries++;
+        // egyre ritkábban próbálkozik: 5 mp, majd max. 60 mp
+        uint32_t wait = 5000UL * (s_retries < 12 ? s_retries : 12);
+        s_retryAt = millis() + wait;
+        setState(L_WAIT_RETRY);
+    } else setState(L_IDLE);
+}
+
+// NEM blokkol: elindítja a csatlakozást, az eredmény visszahívásban jön
 static void doConnect() {
     s_connectPending = false;
     s_evDisconnected = s_evNeedPin = s_evAuthDone = s_evAuthOk = false;
+    s_evConnected = s_evConnFail = false;
     if (!s_client) {
         s_client = NimBLEDevice::createClient();
         s_client->setClientCallbacks(&s_clientCB, false);
         s_client->setConnectTimeout(8000);
     }
     NimBLEAddress addr(s_targetAddr, s_targetType);
-    if (!s_client->connect(addr, true, false, true)) {
-        fail("Nem sikerült csatlakozni (be van kapcsolva a node? a telefon app bontva?)");
-        if (hasSaved() && s_retries < 250) { s_retries++; s_retryAt = millis() + 5000; setState(L_WAIT_RETRY); }
-        else setState(L_IDLE);
+    if (!s_client->connect(addr, true, true, true)) {   // asyncConnect = true
+        connectFailed();
         return;
     }
+    s_connWaiting = true;
+    s_connStart = millis();
+}
+
+// a sikeres (aszinkron) csatlakozás után
+static void onConnected() {
+    s_connWaiting = false;
+    // gyorsabb kapcsolati intervallum -> rövidebb olvasások, nincs akadás
+    s_client->updateConnParams(6, 12, 0, 300);
     s_secureStart = millis();
     setState(L_SECURING);
     s_client->secureConnection(true);  // async: a PIN-t a felhasználó írja be
@@ -557,6 +585,8 @@ void cancelPin() { disconnect(); }
 
 void disconnect() {
     s_connectPending = false;
+    if (s_connWaiting && s_client) s_client->cancelConnect();
+    s_connWaiting = false;
     s_retries = 255;  // ne csatlakozzon újra magától
     dropClient();
     setState(L_IDLE);
@@ -633,7 +663,15 @@ void loop() {
 
     switch (s_state) {
         case L_CONNECTING:
-            if (s_connectPending) doConnect();
+            if (s_connectPending) { doConnect(); break; }
+            if (s_connWaiting) {
+                if (s_evConnected) { s_evConnected = false; onConnected(); }
+                else if (s_evConnFail) { s_evConnFail = false; connectFailed(); }
+                else if (millis() - s_connStart > 10000) {
+                    if (s_client) s_client->cancelConnect();
+                    connectFailed();
+                }
+            }
             break;
 
         case L_SECURING:
@@ -664,17 +702,21 @@ void loop() {
             break;
 
         case L_CONFIG: {
-            // szinkron: egyszerre pár olvasás, hogy a kijelző is frissülhessen
-            for (int i = 0; i < 6 && s_state == L_CONFIG; i++) {
+            // loop-onként csak 2 olvasás, hogy a kijelző folyamatosan frissüljön
+            for (int i = 0; i < 2 && s_state == L_CONFIG; i++) {
                 if (!readOne()) break;
             }
             break;
         }
 
         case L_READY: {
-            if (s_evFromNum) {
+            if (s_evFromNum || s_drain) {
                 s_evFromNum = false;
-                for (int i = 0; i < 12; i++) if (!readOne()) break;
+                // loop-onként max. 2 csomag; a maradékot a következő körökben olvassuk
+                int n = 0;
+                bool got = true;
+                while (n < 2 && (got = readOne())) n++;
+                s_drain = got && n == 2;
             }
             if (millis() - s_lastHeartbeat > 300000) {  // 5 percenként életjel
                 s_lastHeartbeat = millis();
