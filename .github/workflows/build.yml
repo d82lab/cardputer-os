@@ -1,0 +1,53 @@
+# D82 Air – automatikus fordítás GitHubon (Actions)
+# Feltöltés után: Actions fül → legutóbbi futás → lent az "Artifacts" alatt letölthető a kész .bin
+name: Build D82 Air
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: PlatformIO telepítése
+        run: pip install -U platformio "esptool<5"
+
+      - name: Fordítás
+        run: pio run -e cardputer
+
+      - name: Egyben flashelhető (merged) bin készítése
+        run: |
+          B=.pio/build/cardputer
+          APP0=$(find ~/.platformio/packages -name boot_app0.bin | head -1)
+          mkdir -p out
+          cp $B/firmware.bin out/D82Air-Cardputer-app.bin
+          python -m esptool --chip esp32s3 merge_bin -o out/D82Air-Cardputer-merged.bin \
+            --flash_mode dio --flash_size 8MB \
+            0x0 $B/bootloader.bin 0x8000 $B/partitions.bin 0xe000 "$APP0" 0x10000 $B/firmware.bin
+          ls -la out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: D82Air-Cardputer-firmware
+          path: out/*.bin
+
+      - name: Kész bin-ek feltöltése a "bin" ágra (közvetlen letöltéshez)
+        if: github.ref == 'refs/heads/main'
+        run: |
+          cd out
+          git init -q -b bin
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add *.bin
+          git commit -q -m "Build ${GITHUB_SHA::7}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" bin
