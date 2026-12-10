@@ -72,6 +72,32 @@ static uint32_t            s_epochAt = 0, s_epochMs = 0;
 
 static Preferences         s_prefs;
 
+// jelvadász pufferek (csak a fő szálból használva)
+static RxSample            s_rxRing[16];
+static uint8_t             s_rxHead = 0, s_rxTail = 0;
+static HuntResult          s_huntRing[4];
+static uint8_t             s_huntHead = 0, s_huntTail = 0;
+static uint32_t            s_huntReq = 0;
+
+static void pushRx(const RxSample& x) {
+    s_rxRing[s_rxHead] = x;
+    s_rxHead = (s_rxHead + 1) & 15;
+    if (s_rxHead == s_rxTail) s_rxTail = (s_rxTail + 1) & 15;
+}
+static void pushHunt(const HuntResult& x) {
+    s_huntRing[s_huntHead] = x;
+    s_huntHead = (s_huntHead + 1) & 3;
+    if (s_huntHead == s_huntTail) s_huntTail = (s_huntTail + 1) & 3;
+}
+bool takeRx(RxSample& x) {
+    if (s_rxHead == s_rxTail) return false;
+    x = s_rxRing[s_rxTail]; s_rxTail = (s_rxTail + 1) & 15; return true;
+}
+bool takeHunt(HuntResult& x) {
+    if (s_huntHead == s_huntTail) return false;
+    x = s_huntRing[s_huntTail]; s_huntTail = (s_huntTail + 1) & 3; return true;
+}
+
 static void touch() { s_change++; }
 static void setState(LinkState st) { if (s_state != st) { s_state = st; touch(); } }
 static void fail(const char* why) { s_error = why; touch(); }
@@ -303,6 +329,43 @@ bool sendText(Conv& c, const String& text) {
     return m.status != MS_FAIL;
 }
 
+// Traceroute: a cél válaszol, a válaszban benne van, hogyan hallott minket (oda),
+// a válaszcsomagon pedig a saját node-unk méri, hogyan halljuk őt (vissza).
+bool sendTraceroute(uint32_t to, uint32_t& reqId) {
+    if (s_state != L_READY || !to || to == s_myNum) return false;
+    uint32_t id = (esp_random() & 0x7fffffff) | 1;
+    PbWriter data;
+    data.u32(1, 70);                                 // portnum = TRACEROUTE_APP
+    data.bytes(2, "", 0);                            // üres RouteDiscovery
+    data.boolean(3, true);                           // want_response
+    PbWriter pkt;
+    pkt.fixed32(2, to);
+    pkt.msg(4, data);
+    pkt.fixed32(6, id);
+    PbWriter tr; tr.msg(1, pkt);
+    if (!writeToRadio(tr)) return false;
+    s_huntReq = id;
+    reqId = id;
+    return true;
+}
+
+// RouteDiscovery: 2 = snr_towards (int32, ×4), utolsó elem = a cél mérése
+static void parseRoute(const uint8_t* p, size_t n, HuntResult& h) {
+    PbReader r(p, n);
+    uint32_t f; uint8_t wt;
+    int last = -128;
+    while (r.next(f, wt)) {
+        if (f == 2 && wt == 2) {
+            PbReader s = r.sub();
+            while (s.ok && s.p < s.end) last = (int8_t)(int32_t)s.u32();
+            continue;
+        }
+        if (f == 2 && wt == 0) { last = (int8_t)(int32_t)r.u32(); continue; }
+        r.skip(wt);
+    }
+    if (last != -128) { h.hasTowards = true; h.snrTowards = last / 4.0f; }
+}
+
 // ---------------------------------------------------------------- fogadás
 static void parseUser(PbReader r, Node& n) {
     uint32_t f; uint8_t wt;
@@ -430,6 +493,11 @@ static void handlePacket(PbReader r) {
         }
         r.skip(wt);
     }
+    int8_t pktHops = (hopStart && hopStart >= hopLimit) ? (int8_t)(hopStart - hopLimit) : -1;
+    if (from && from != s_myNum && (snr != 0 || rssi != 0)) {   // rádión vett csomag
+        RxSample x; x.from = from; x.snr = snr; x.rssi = rssi; x.hops = pktHops; x.ms = millis();
+        pushRx(x);
+    }
     if (!hasDecoded) return;  // nem tudtuk visszafejteni (más csatorna kulcsa)
     noteEpoch(rxTime);
 
@@ -451,12 +519,23 @@ static void handlePacket(PbReader r) {
         if (to == BROADCAST) c = convFor(true, chan, true);
         else if (to == s_myNum) c = convFor(false, from, true);
         addIncoming(c, m);
+    } else if (port == 70 && to == s_myNum && from != s_myNum && reqId && reqId == s_huntReq) {  // traceroute válasz
+        HuntResult h;
+        h.reqId = reqId; h.ok = true; h.snrBack = snr; h.rssiBack = rssi; h.hops = pktHops; h.ms = millis();
+        if (payload) parseRoute(payload, plen, h);
+        pushHunt(h);
+        s_huntReq = 0;
     } else if (port == 5 && reqId) {        // ROUTING_APP → kézbesítési visszaigazolás
         uint32_t err = 0;
         if (payload) {
             PbReader rr(payload, plen);
             uint32_t f2; uint8_t w2;
             while (rr.next(f2, w2)) { if (f2 == 3 && w2 == 0) err = rr.u32(); else rr.skip(w2); }
+        }
+        if (reqId == s_huntReq && err != 0) {
+            HuntResult h; h.reqId = reqId; h.ok = false; h.ms = millis();
+            pushHunt(h);
+            s_huntReq = 0;
         }
         markStatus(reqId, err == 0, (uint8_t)(err > 255 ? 255 : err));
     } else if (port == 4 && payload && from) {  // NODEINFO_APP

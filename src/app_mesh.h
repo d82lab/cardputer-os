@@ -15,7 +15,7 @@ static void meshStart() {
 struct MeshApp : App {
   bool inside = false;
   const char* title() override { return "Mesh"; }
-  bool keepAwake() override { return gl::scr == gl::SC_PIN; }
+  bool keepAwake() override { return gl::scr == gl::SC_PIN || (inside && gl::scr == gl::SC_HUNT); }
 
   void enter() override {
     meshStart();
@@ -48,7 +48,7 @@ struct MeshApp : App {
     if (gl::wantExit) { gl::wantExit = false; return false; }
     return true;
   }
-  void update() override { gl::followLink(); }
+  void update() override { gl::followLink(); gl::huntLoop(inside && gl::scr == gl::SC_HUNT); }
   void draw() override { gl::drawScreen(); }
 };
 static MeshApp appMesh;

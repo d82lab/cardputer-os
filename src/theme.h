@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 #define D82_NAME    "D82 Air"
-#define D82_VERSION "1.0.2"
+#define D82_VERSION "1.0.3"
 
 // 1 = az ő/ű betuket ö/ü-re cseréli kijelzéskor (tartalek, ha a font nem tartalmazna ő/ű-t).
 #ifndef D82_HU_FALLBACK

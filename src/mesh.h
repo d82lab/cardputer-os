@@ -98,6 +98,28 @@ void               markRead(Conv& c);
 void               toggleFavorite(uint32_t num);
 uint16_t           totalUnread();
 
+// --- Jelvadász (jelerősség-mérés) ---
+struct RxSample {            // minden rádión vett csomag jele
+    uint32_t from  = 0;
+    float    snr   = 0;
+    int      rssi  = 0;
+    int8_t   hops  = -1;      // -1: ismeretlen
+    uint32_t ms    = 0;
+};
+struct HuntResult {          // traceroute-válasz (vagy hiba)
+    uint32_t reqId      = 0;
+    bool     ok         = false;
+    float    snrBack    = 0;  // mi így halljuk a célt (dB)
+    int      rssiBack   = 0;
+    bool     hasTowards = false;
+    float    snrTowards = 0;  // a cél így hall minket (dB)
+    int8_t   hops       = -1;
+    uint32_t ms         = 0;
+};
+bool sendTraceroute(uint32_t to, uint32_t& reqId);
+bool takeRx(RxSample& s);
+bool takeHunt(HuntResult& r);
+
 uint32_t nowEpoch();      // 0, ha nincs ismert idő
 uint32_t changeCounter(); // nő, ha bármi változott (UI újrarajzoláshoz)
 bool     takeNewMsgFlag();// új bejövő üzenet jött (hangjelzéshez)
