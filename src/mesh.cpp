@@ -291,6 +291,11 @@ bool sendText(Conv& c, const String& text) {
     m.id = id; m.from = s_myNum; m.epoch = nowEpoch(); m.ms = millis();
     m.text = t; m.mine = true;
     m.status = writeToRadio(tr) ? MS_SENDING : MS_FAIL;
+    if (m.status == MS_FAIL) {   // egyszeri újrapróbálás (BLE foglalt lehetett)
+        delay(60);
+        m.status = writeToRadio(tr) ? MS_SENDING : MS_FAIL;
+        if (m.status == MS_FAIL) m.err = 254;
+    }
     c.msgs.push_back(m);
     if (c.msgs.size() > MAX_MSGS) c.msgs.erase(c.msgs.begin());
     c.seq = s_seq++;
@@ -360,11 +365,32 @@ static void addIncoming(Conv* c, const Msg& m) {
     touch();
 }
 
-static void markStatus(uint32_t reqId, bool ok) {
+const char* errText(uint8_t e) {
+    switch (e) {
+        case 1:  return "nincs útvonal";
+        case 2:  return "elutasítva";
+        case 3:  return "időtúllépés";
+        case 4:  return "nincs rádió";
+        case 5:  return "nem jött nyugta";
+        case 6:  return "nincs ilyen csatorna";
+        case 7:  return "túl hosszú";
+        case 8:  return "nincs válasz";
+        case 9:  return "adási limit, várj";
+        case 32: return "hibás kérés";
+        case 33: return "nincs jogosultság";
+        case 34: case 35: return "kulcshiba (nodeinfo kell)";
+        case 38: return "túl sok üzenet, várj";
+        case 253: return "node sora tele";
+        case 254: return "BT írási hiba";
+        default: return "nem ment ki";
+    }
+}
+
+static void markStatus(uint32_t reqId, bool ok, uint8_t err = 0) {
     for (auto& c : s_convs)
         for (auto& m : c.msgs)
             if (m.mine && m.id == reqId) {
-                if (m.status != MS_OK || ok) m.status = ok ? MS_OK : MS_FAIL;
+                if (m.status != MS_OK || ok) { m.status = ok ? MS_OK : MS_FAIL; m.err = ok ? 0 : err; }
                 touch();
                 return;
             }
@@ -432,7 +458,7 @@ static void handlePacket(PbReader r) {
             uint32_t f2; uint8_t w2;
             while (rr.next(f2, w2)) { if (f2 == 3 && w2 == 0) err = rr.u32(); else rr.skip(w2); }
         }
-        markStatus(reqId, err == 0);
+        markStatus(reqId, err == 0, (uint8_t)(err > 255 ? 255 : err));
     } else if (port == 4 && payload && from) {  // NODEINFO_APP
         parseUser(PbReader(payload, plen), upsertNode(from));
         touch();
@@ -472,7 +498,7 @@ static void handleFromRadio(const uint8_t* d, size_t n) {
                     else if (f2 == 4 && w2 == 0) pid = q.u32();
                     else q.skip(w2);
                 }
-                if (res != 0 && pid) markStatus(pid, false);
+                if (res != 0 && pid) markStatus(pid, false, 253);
                 continue;
             } break;
         }

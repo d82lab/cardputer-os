@@ -413,8 +413,9 @@ static void drawChat() {
         String meta = fmtMsgTime(m);
         if (!m.mine) meta = mesh::nodeLabel(m.from) + " · " + meta;
         else {
-            const char* st = m.status == mesh::MS_OK ? " ✓" : (m.status == mesh::MS_FAIL ? " ! nem ment ki" : " …");
-            meta += st;
+            if (m.status == mesh::MS_OK) meta += " ✓";
+            else if (m.status == mesh::MS_FAIL) meta += String(" ! ") + mesh::errText(m.err);
+            else meta += " …";
         }
         uint32_t mc = m.mine ? (m.status == mesh::MS_FAIL ? C_ERR : C_DIM) : C_ACCENT;
         lines.push_back({meta, mc, m.mine, F_SMALL, true});

@@ -47,7 +47,11 @@ struct Msg {
     String   text;
     bool     mine   = false;
     uint8_t  status = MS_NONE;
+    uint8_t  err    = 0;      // hibakód (Meshtastic Routing.Error, 253/254: helyi)
 };
+
+// rövid, magyar hibaszöveg egy elküldött üzenet állapotához
+const char* errText(uint8_t err);
 
 struct Conv {
     bool             channel = true;  // true: csatorna, false: privát (DM)
