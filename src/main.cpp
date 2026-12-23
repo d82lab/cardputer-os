@@ -123,41 +123,60 @@ static void drawWall() {
   }
 }
 
-// ------------------------------------------------------------ indító rács (6x3, görgetés nélkül)
+// ------------------------------------------------------------ indító: kategóriák (3x2) -> appok (3x2), görgetés nélkül
+struct Cat { const char* name; int icon; uint16_t col; int8_t apps[6]; };
+static const Cat CATS[6] = {
+  {"Kommunikáció", IC_MESH,     rgb(200, 40, 90),  {0, 4, -1, -1, -1, -1}},
+  {"Hálózat",      IC_NETSCOPE, rgb(0, 120, 90),   {1, 8, 9, -1, -1, -1}},
+  {"Infó",         IC_WEATHER,  rgb(40, 120, 220), {2, 3, 12, -1, -1, -1}},
+  {"Eszközök",     IC_CALC,     rgb(230, 110, 30), {5, 6, 7, 10, 11, 17}},
+  {"Játékok",      IC_MAZE,     rgb(150, 60, 200), {13, 14, 15, -1, -1, -1}},
+  {"Beállítások",  IC_SETTINGS, rgb(90, 100, 125), {16, -1, -1, -1, -1, -1}},
+};
+static int catCount(int c) { int n = 0; for (int i = 0; i < 6; i++) if (CATS[c].apps[i] >= 0) n++; return n; }
+
 struct Launcher : App {
-  int sel = 0;
-  float hx = 20, hy = 33;
+  int cat = -1;        // -1 = kategóriák
+  int sel = 0, csel = 0;
+  float hx = 40, hy = 40;
   const char* title() override { return D82_NAME; }
+  void enter() override { cat = -1; sel = csel; }
   bool onKey(const Key& k) override;
+  void tile(int i, int icon, uint16_t col, const char* name, bool on, int badge) {
+    int x = 4 + (i % 3) * 78, y = BAR_H + 4 + (i / 3) * 52;
+    cv.fillRoundRect(x, y, 74, 48, 8, on ? C::PANEL2 : C::PANEL);
+    if (on) { cv.drawRoundRect(x, y, 74, 48, 8, C::ACC); cv.drawRoundRect(x + 1, y + 1, 72, 46, 7, C::ACC); }
+    float pulse = on ? (sinf(millis() / 220.0f) + 1) : 0;
+    cv.setClipRect(x + 2, y + 2, 70, 44);
+    drawIcon(icon, x + 37, y + 19 - (int)pulse, col, false);
+    cv.clearClipRect();
+    txt(name, x + 37, y + 36, on ? C::TEXT : C::DIM, &fonts::efontJA_10, lgfx::textdatum_t::top_center);
+    if (badge > 0) {
+      char b[4]; snprintf(b, sizeof(b), "%d", badge > 99 ? 99 : badge);
+      cv.fillCircle(x + 66, y + 8, 6, C::ACC2);
+      txt(b, x + 66, y + 8, C::BLACK, &fonts::Font0, lgfx::textdatum_t::middle_center);
+    }
+  }
   void draw() override {
     drawWall();
-    drawStatus(D82_NAME);
-    int c = sel % 6, r = sel / 6;
-    float tx = 20 + c * 40, ty = 33 + r * 35;
-    hx += (tx - hx) * 0.35f; hy += (ty - hy) * 0.35f;
-    float pulse = (sinf(millis() / 220.0f) + 1) / 2;
-    int g = 19 + (int)(pulse * 2);
-    cv.fillRoundRect(hx - g, hy - g, 2 * g, 2 * g, 10, C::PANEL2);
-    cv.drawRoundRect(hx - g, hy - g, 2 * g, 2 * g, 10, C::ACC);
-    for (int i = 0; i < N_APPS; i++) {
-      int cx = 20 + (i % 6) * 40, cy = 33 + (i / 6) * 35;
-      drawIcon(ENTRIES[i].icon, cx, cy - (i == sel ? (int)(pulse * 2) : 0), ENTRIES[i].col, false);
-      if (i == 0 && meshStarted) {
-        uint16_t un = mesh::totalUnread();
-        if (un) {
-          char b[4]; snprintf(b, sizeof(b), "%u", (unsigned)(un > 99 ? 99 : un));
-          cv.fillCircle(cx + 14, cy - 14, 6, C::ACC2);
-          txt(b, cx + 14, cy - 14, C::BLACK, &fonts::Font0, lgfx::textdatum_t::middle_center);
-        }
+    int unread = meshStarted ? mesh::totalUnread() : 0;
+    if (cat < 0) {
+      drawStatus(D82_NAME);
+      for (int i = 0; i < 6; i++) tile(i, CATS[i].icon, CATS[i].col, CATS[i].name, i == sel, i == 0 ? unread : 0);
+      drawHint("enter megnyit   esc kezdőlap");
+    } else {
+      drawStatus(String(D82_NAME) + " · " + CATS[cat].name);
+      for (int i = 0; i < 6; i++) {
+        int e = CATS[cat].apps[i];
+        if (e < 0) break;
+        tile(i, ENTRIES[e].icon, ENTRIES[e].col, ENTRIES[e].name, i == sel, e == 0 ? unread : 0);
       }
+      drawHint("enter megnyit   esc vissza");
     }
-    cv.fillRect(0, HINT_Y, SCR_W, SCR_H - HINT_Y, C::PANEL);
-    cv.drawFastHLine(0, HINT_Y, SCR_W, C::LINE);
-    txt(ENTRIES[sel].name, 8, HINT_Y + 1, C::TEXT);
-    txt("enter megnyit · esc kezdőlap", SCR_W - 6, HINT_Y + 1, C::DIM, F_UI, lgfx::textdatum_t::top_right);
   }
 };
 static Launcher launcher;
+struct Dashboard; extern Dashboard dashboard;
 
 // ------------------------------------------------------------ kezdőlap (dashboard)
 struct Dashboard : App {
@@ -217,14 +236,17 @@ struct Dashboard : App {
           cv.drawLine(12 + (i - 1) * 60 / (f.histN - 1), cy + 47 - (int)((f.hist[i - 1] - mn) / (mx - mn) * 12),
                       12 + i * 60 / (f.histN - 1), cy + 47 - (int)((f.hist[i] - mn) / (mx - mn) * 12), C::ACC2);
       }
-    } else txt("—", 12, cy + 17, C::DIM, &fonts::FreeSansBold9pt7b);
+    } else {
+      txt(WiFi.status() == WL_CONNECTED ? "betöltés..." : "nincs WiFi", 12, cy + 20, C::DIM, &fonts::efontJA_10);
+      if (netErr.length()) txt(netErr.substring(0, 14), 12, cy + 34, C::BAD, &fonts::efontJA_10);
+    }
     card(83, cy, 74, ch, C::ACC);
     txt("Mesh", 91, cy + 4, C::DIM, &fonts::efontJA_10);
     if (meshStarted) {
       mesh::LinkState st = mesh::state();
       uint16_t un = mesh::totalUnread();
       if (un) { snprintf(b, sizeof(b), "%u új üz.", (unsigned)un); txt(b, 91, cy + 17, C::ACC2, &fonts::FreeSansBold9pt7b); }
-      else txt(st == mesh::L_READY ? "Online" : (st == mesh::L_IDLE ? "Nincs node" : "Kapcsol..."), 91, cy + 17, st == mesh::L_READY ? C::OK : C::DIM, &fonts::FreeSansBold9pt7b);
+      else txt(st == mesh::L_READY ? "Online" : (st == mesh::L_IDLE ? "Nincs" : "Kapcs..."), 91, cy + 17, st == mesh::L_READY ? C::OK : C::DIM, &fonts::FreeSansBold9pt7b);
       txt(mesh::hasSaved() ? mesh::savedName() : String("—"), 91, cy + 36, C::DIM, &fonts::efontJA_10);
     }
     card(162, cy, 74, ch, C::OK);
@@ -238,20 +260,26 @@ struct Dashboard : App {
     txt("enter: appok   1-9: gyorsindítás", SCR_W / 2, HINT_Y + 1, C::DIM, F_UI, lgfx::textdatum_t::top_center);
   }
 };
-static Dashboard dashboard;
+Dashboard dashboard;
 static App* home() { return S.dashHome ? (App*)&dashboard : (App*)&launcher; }
 static App* cur = &dashboard;
 
 bool Launcher::onKey(const Key& k) {
-  int c = sel % 6, r = sel / 6;
-  if (k.left)  { c = (c + 5) % 6; sel = r * 6 + c; }
-  if (k.right) { c = (c + 1) % 6; sel = r * 6 + c; }
-  if (k.up)    { r = (r + 2) % 3; sel = r * 6 + c; }
-  if (k.down)  { r = (r + 1) % 3; sel = r * 6 + c; }
-  if (sel >= N_APPS) sel = N_APPS - 1;
-  if (k.ch >= '1' && k.ch <= '9') { int i = k.ch - '1'; if (i < N_APPS) { sel = i; g_next = ENTRIES[sel].app; } }
-  if (k.enter) g_next = ENTRIES[sel].app;
-  if (k.esc && S.dashHome) g_next = &dashboard;
+  int n = cat < 0 ? 6 : catCount(cat);
+  int c = sel % 3, r = sel / 3;
+  if (k.left)  sel = (sel + n - 1) % n;
+  if (k.right) sel = (sel + 1) % n;
+  if (k.up || k.down) { int ns = (r == 0 ? 3 : 0) + c; if (ns < n) sel = ns; }
+  if (k.enter) {
+    if (cat < 0) {
+      if (catCount(sel) == 1) g_next = ENTRIES[CATS[sel].apps[0]].app;
+      else { csel = sel; cat = sel; sel = 0; }
+    } else g_next = ENTRIES[CATS[cat].apps[sel]].app;
+  }
+  if (k.esc) {
+    if (cat >= 0) { sel = cat; cat = -1; }
+    else if (S.dashHome) g_next = &dashboard;
+  }
   return true;
 }
 

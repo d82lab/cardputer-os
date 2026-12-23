@@ -38,20 +38,46 @@ static const WeatherData& WX() { return wxBuf[wxIdx]; }
 static const FxData& FX() { return fxBuf[fxIdx]; }
 static const IpData& PIP() { return ipBuf[ipIdx]; }
 
-static bool httpGet(const String& url, String& out, uint32_t timeout = 9000) {
-  HTTPClient h;
-  WiFiClientSecure sec;
-  WiFiClient plain;
-  bool https = url.startsWith("https");
-  if (https) { sec.setInsecure(); if (!h.begin(sec, url)) return false; }
-  else if (!h.begin(plain, url)) return false;
+static String netErr;                 // utolsó hiba (kijelzésre)
+static void netLog(const String& m) {
+  netErr = m;
+  if (!sdOk) return;
+  File f = SD.open("/D82/air_log.txt", FILE_APPEND);
+  if (!f) return;
+  char ts[24]; struct tm t;
+  if (nowTm(t)) snprintf(ts, sizeof(ts), "%02d:%02d:%02d ", t.tm_hour, t.tm_min, t.tm_sec); else snprintf(ts, sizeof(ts), "%lu ", (unsigned long)(millis() / 1000));
+  f.print(ts); f.println(m);
+  f.close();
+}
+static bool httpGetC(HTTPClient& h, WiFiClient& c, const String& url, String& out, uint32_t timeout) {
+  if (!h.begin(c, url)) { netLog("begin hiba: " + url.substring(0, 60)); return false; }
   h.setTimeout(timeout);
+  h.setConnectTimeout(timeout);
+  h.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
   h.setUserAgent("D82Air-Cardputer");
+  h.addHeader("Accept-Encoding", "identity");
   int code = h.GET();
-  if (code != 200) { h.end(); return false; }
+  if (code != 200) {
+    netLog("HTTP " + String(code) + " (" + HTTPClient::errorToString(code) + ") " + url.substring(0, 50));
+    h.end();
+    return false;
+  }
   out = h.getString();
   h.end();
+  if (!out.length()) netLog("üres válasz " + url.substring(0, 50));
   return out.length() > 0;
+}
+static bool httpGet(const String& url, String& out, uint32_t timeout = 10000) {
+  HTTPClient h;
+  if (url.startsWith("https")) {
+    WiFiClientSecure* sec = new WiFiClientSecure();
+    sec->setInsecure();
+    bool ok = httpGetC(h, *sec, url, out, timeout);
+    delete sec;
+    return ok;
+  }
+  WiFiClient plain;
+  return httpGetC(h, plain, url, out, timeout);
 }
 
 static String urlEncode(const String& s) {
@@ -73,7 +99,8 @@ static void fetchWeather() {
   String body;
   if (!httpGet(url, body)) return;
   JsonDocument d;
-  if (deserializeJson(d, body)) return;
+  DeserializationError e = deserializeJson(d, body);
+  if (e) { netLog(String("időjárás JSON: ") + e.c_str() + " len=" + body.length()); return; }
   int ni = wxIdx ^ 1;
   WeatherData& w = wxBuf[ni];
   w.city = S.city;
@@ -102,6 +129,7 @@ static void fetchWeather() {
   w.sunrise = sr.length() > 11 ? sr.substring(11) : "";
   w.sunset = ss.length() > 11 ? ss.substring(11) : "";
   w.at = millis(); w.ok = true;
+  netLog("időjárás OK " + String(w.temp, 1) + " C");
   wxIdx = ni;
 }
 
@@ -109,11 +137,12 @@ static void fetchFx() {
   String body;
   if (!httpGet("https://api.frankfurter.dev/v1/latest?base=EUR&symbols=HUF,USD,GBP,CHF", body)) return;
   JsonDocument d;
-  if (deserializeJson(d, body)) return;
+  DeserializationError e = deserializeJson(d, body);
+  if (e) { netLog(String("árfolyam JSON: ") + e.c_str()); return; }
   int ni = fxIdx ^ 1;
   FxData& f = fxBuf[ni];
   float huf = d["rates"]["HUF"] | 0.0f;
-  if (huf <= 0) return;
+  if (huf <= 0) { netLog("árfolyam: nincs HUF"); return; }
   f.eur = huf;
   float u = d["rates"]["USD"] | 0.0f, g = d["rates"]["GBP"] | 0.0f, c = d["rates"]["CHF"] | 0.0f;
   f.usd = u > 0 ? huf / u : 0; f.gbp = g > 0 ? huf / g : 0; f.chf = c > 0 ? huf / c : 0;
@@ -134,6 +163,7 @@ static void fetchFx() {
     }
   }
   f.at = millis(); f.ok = true;
+  netLog("árfolyam OK EUR=" + String(f.eur, 2) + " hist=" + String(f.histN));
   fxIdx = ni;
 }
 
@@ -155,12 +185,14 @@ static void fetchIp() {
 static void netTask(void*) {
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(500));
-    if (WiFi.status() != WL_CONNECTED) continue;
+    if (WiFi.status() != WL_CONNECTED || WiFi.localIP() == IPAddress(0, 0, 0, 0)) continue;
+    static bool logged = false;
+    if (!logged) { logged = true; netLog("hálózat OK, IP " + WiFi.localIP().toString() + ", szabad RAM " + String(ESP.getFreeHeap())); }
     uint32_t now = millis();
-    if (wxWant || (WX().ok && now - WX().at > 15UL * 60000) || (!WX().ok && now - WX().at > 60000)) {
+    if (wxWant || (WX().ok && now - WX().at > 15UL * 60000) || (!WX().ok && now - WX().at > 20000)) {
       netBusy = true; wxWant = false; if (!WX().ok) wxBuf[wxIdx].at = now; fetchWeather(); netBusy = false;
     }
-    if (fxWant || (FX().ok && now - FX().at > 30UL * 60000) || (!FX().ok && now - FX().at > 60000)) {
+    if (fxWant || (FX().ok && now - FX().at > 30UL * 60000) || (!FX().ok && now - FX().at > 20000)) {
       netBusy = true; fxWant = false; if (!FX().ok) fxBuf[fxIdx].at = now; fetchFx(); netBusy = false;
     }
     if (ipWant) { netBusy = true; ipWant = false; fetchIp(); netBusy = false; }
@@ -170,7 +202,7 @@ static void netStart() {
   static bool started = false;
   if (started) return;
   started = true;
-  xTaskCreatePinnedToCore(netTask, "d82net", 12288, nullptr, 1, nullptr, 0);
+  if (xTaskCreatePinnedToCore(netTask, "d82net", 20480, nullptr, 1, nullptr, 1) != pdPASS) netLog("netTask nem indult");
 }
 
 // ---------------------------------------------------------------- időjárás-ikonok (WMO kód)

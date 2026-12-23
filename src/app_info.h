@@ -81,6 +81,7 @@ struct WeatherApp : App {
     if (!w.ok) {
       txt(WiFi.status() == WL_CONNECTED ? "Letöltés..." : "Nincs WiFi-kapcsolat.", SCR_W / 2, 50, C::DIM, F_UI, lgfx::textdatum_t::top_center);
       if (WiFi.status() != WL_CONNECTED) txt("Csatlakozz a WiFi appban.", SCR_W / 2, 68, C::DIM, F_UI, lgfx::textdatum_t::top_center);
+      else if (netErr.length()) txt(netErr, SCR_W / 2, 72, C::BAD, &fonts::efontJA_10, lgfx::textdatum_t::top_center);
       drawHint("v hely   esc vissza");
       return;
     }
@@ -159,7 +160,8 @@ struct FxApp : App {
     const FxData& f = FX();
     if (!f.ok) {
       txt(WiFi.status() == WL_CONNECTED ? "Letöltés..." : "Nincs WiFi-kapcsolat.", SCR_W / 2, 56, C::DIM, F_UI, lgfx::textdatum_t::top_center);
-      drawHint("esc vissza");
+      if (netErr.length()) txt(netErr, SCR_W / 2, 74, C::BAD, &fonts::efontJA_10, lgfx::textdatum_t::top_center);
+      drawHint("r újra   esc vissza");
       return;
     }
     char b[48];
