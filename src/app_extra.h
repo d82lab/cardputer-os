@@ -13,10 +13,17 @@ struct SpectrumApp : App {
   float level[BANDS] = {0}, peak[BANDS] = {0};
   uint32_t peakT[BANDS] = {0};
   float db = 0;
-  bool ok = false, waterfall = false;
+  bool ok = false;
+  int view = 0;             // 0 zajszint, 1 oszlopok, 2 vízesés
   uint16_t wf[BANDS][40];   // vizeses nezet: 40 oszlop tortenet
   int wfPos = 0;
-  const char* title() override { return "Spektrum"; }
+  float dbMax = 0, dbAvg = 0, dbHist[60] = {0}; int dbHN = 0; uint32_t dbT = 0;
+  // felvétel SD-re (16 kHz, 16 bit, mono WAV)
+  File rec; bool recOn = false; uint32_t recBytes = 0, recStart = 0; String recName;
+  // felvételek listája + lejátszás
+  bool listing = false; std::vector<String> files; int fsel = 0;
+  File play; bool playing = false; int16_t pbuf[3][1024]; int pbi = 0;
+  const char* title() override { return "Zajmérő"; }
   bool keepAwake() override { return true; }
 
   void enter() override {
@@ -25,7 +32,52 @@ struct SpectrumApp : App {
     memset(buf, 0, sizeof(buf));
     memset(wf, 0, sizeof(wf));
   }
+  static void wavHeader(File& f, uint32_t data) {
+    uint8_t h[44] = {'R','I','F','F',0,0,0,0,'W','A','V','E','f','m','t',' ',16,0,0,0,1,0,1,0,
+                     0x80,0x3E,0,0, 0,0x7D,0,0, 2,0,16,0,'d','a','t','a',0,0,0,0};
+    uint32_t r = data + 36;
+    memcpy(h + 4, &r, 4); memcpy(h + 40, &data, 4);
+    f.seek(0); f.write(h, 44);
+  }
+  void recStartF() {
+    if (!sdOk) { toast("Nincs SD-kártya"); return; }
+    SD.mkdir("/D82"); SD.mkdir("/D82/rec");
+    for (int i = 1; i < 1000; i++) { char b[40]; snprintf(b, sizeof(b), "/D82/rec/zaj_%03d.wav", i); if (!SD.exists(b)) { recName = b; break; } }
+    rec = SD.open(recName, FILE_WRITE);
+    if (!rec) { toast("SD írási hiba"); return; }
+    wavHeader(rec, 0);
+    recOn = true; recBytes = 0; recStart = millis();
+  }
+  void recStopF() {
+    if (!recOn) return;
+    recOn = false;
+    wavHeader(rec, recBytes);
+    rec.close();
+    toast("Felvétel mentve");
+  }
+  void loadFiles() {
+    files.clear();
+    File d = SD.open("/D82/rec");
+    if (d) { for (File f = d.openNextFile(); f; f = d.openNextFile()) { String n = f.name(); if (n.endsWith(".wav")) files.push_back(baseName(n)); f.close(); } d.close(); }
+    std::sort(files.begin(), files.end(), [](const String& a, const String& b) { return a > b; });
+    fsel = 0;
+  }
+  void playStart(const String& n) {
+    playStop();
+    play = SD.open("/D82/rec/" + n);
+    if (!play) return;
+    play.seek(44);
+    M5.Mic.end(); M5.Speaker.begin(); M5.Speaker.setVolume(200);
+    playing = true; pbi = 0;
+  }
+  void playStop() {
+    if (!playing) return;
+    playing = false;
+    M5.Speaker.stop(); play.close();
+    M5.Speaker.end(); ok = M5.Mic.begin();
+  }
   void leave() override {
+    recStopF(); playStop();
     M5.Mic.end();
     M5.Speaker.begin();
     applyVolume();
@@ -53,8 +105,18 @@ struct SpectrumApp : App {
     }
   }
   void update() override {
+    if (playing) {
+      if (M5.Speaker.isPlaying(0) < 2) {
+        int n = play.read((uint8_t*)pbuf[pbi], sizeof(pbuf[0]));
+        if (n <= 0) { playStop(); return; }
+        M5.Speaker.playRaw(pbuf[pbi], n / 2, RATE, false, 1, 0);
+        pbi = (pbi + 1) % 3;
+      }
+      return;
+    }
     if (!ok) return;
     if (!M5.Mic.record(buf[bi], N, RATE)) return;
+    if (recOn) { int prev = (bi + 1) % 3; rec.write((uint8_t*)buf[prev], N * 2); recBytes += N * 2; if (recBytes > 60UL * RATE * 2 * 10) recStopF(); }
     int done = (bi + 1) % 3;   // a legregebbi, mar kesz puffer
     bi = (bi + 1) % 3;
     double sum = 0;
@@ -65,6 +127,9 @@ struct SpectrumApp : App {
     }
     float rms = sqrt(sum / N);
     db = 20 * log10f(rms + 1);
+    dbMax = std::max(dbMax, db);
+    dbAvg = dbAvg * 0.97f + db * 0.03f;
+    if (millis() - dbT > 250) { dbT = millis(); if (dbHN < 60) dbHist[dbHN++] = db; else { memmove(dbHist, dbHist + 1, 59 * sizeof(float)); dbHist[59] = db; } }
     fft(re, im, N);
     // logaritmikus savok 2..127 bin kozott
     for (int b = 0; b < BANDS; b++) {
@@ -82,8 +147,19 @@ struct SpectrumApp : App {
     wfPos = (wfPos + 1) % 40;
   }
   bool onKey(const Key& k) override {
+    if (listing) {
+      if (k.esc) { playStop(); listing = false; return true; }
+      if (k.up && fsel > 0) fsel--;
+      if (k.down && fsel < (int)files.size() - 1) fsel++;
+      if (k.enter && files.size()) { if (playing) playStop(); else playStart(files[fsel]); }
+      if (k.ch == 'd' && files.size() && !playing) { SD.remove("/D82/rec/" + files[fsel]); loadFiles(); toast("Törölve"); }
+      return true;
+    }
     if (k.esc) return false;
-    if (k.tab || k.ch == ' ') waterfall = !waterfall;
+    if (k.tab || k.ch == ' ') view = (view + 1) % 3;
+    if (k.ch == 'r') { if (recOn) recStopF(); else recStartF(); }
+    if (k.ch == 'f') { recStopF(); if (!sdOk) toast("Nincs SD-kártya"); else { loadFiles(); listing = true; } }
+    if (k.del) { dbMax = 0; }
     return true;
   }
   static uint16_t heat(float v) {   // cian -> feher -> narancs
@@ -94,8 +170,25 @@ struct SpectrumApp : App {
   }
   void draw() override {
     cv.fillScreen(C::BG0);
-    char t[40];
-    snprintf(t, sizeof(t), "Spektrum   %d dB", (int)db);
+    char t[48];
+    if (listing) {
+      drawStatus("Felvételek");
+      if (!files.size()) {
+        txt("Még nincs felvétel.", SCR_W / 2, 50, C::DIM, F_UI, lgfx::textdatum_t::top_center);
+        txt("Nyomd meg az R gombot a felvételhez.", SCR_W / 2, 68, C::DIM, F_UI, lgfx::textdatum_t::top_center);
+      } else {
+        int pg = fsel / 6;
+        for (int r = 0; r < 6; r++) {
+          int i = pg * 6 + r; if (i >= (int)files.size()) break;
+          int y = BAR_H + 4 + r * 16;
+          if (i == fsel) cv.fillRoundRect(3, y, 232, 15, 4, C::PANEL2);
+          txt((i == fsel && playing ? "▶ " : "") + files[i], 10, y + 1, i == fsel ? C::TEXT : C::DIM);
+        }
+      }
+      drawHint("enter: lejátszás  d: törlés  esc: vissza");
+      return;
+    }
+    snprintf(t, sizeof(t), "Zajmérő   %d dB", (int)db);
     drawStatus(t);
     if (!ok) {
       txt("A mikrofon nem indult el", SCR_W / 2, 56, C::BAD, F_UI, lgfx::textdatum_t::top_center);
@@ -103,7 +196,26 @@ struct SpectrumApp : App {
       return;
     }
     const int x0 = 4, y0 = BAR_H + 4, h = HINT_Y - y0 - 4, bw = 9;
-    if (!waterfall) {
+    if (view == 0) {
+      // nagy dB-kijelző + skála + történet
+      float q = constrain((db - 20) / 70.0f, 0.0f, 1.0f);
+      uint16_t col = q < 0.5f ? C::OK : (q < 0.75f ? C::ACC2 : C::BAD);
+      snprintf(t, sizeof(t), "%d", (int)db);
+      txt(t, 60, 48, col, &fonts::Font7, lgfx::textdatum_t::middle_center);
+      txt("dB", 112, 62, C::DIM, &fonts::FreeSansBold9pt7b, lgfx::textdatum_t::middle_center);
+      const char* lvl = db < 40 ? "Csend" : db < 55 ? "Halk" : db < 70 ? "Beszélgetés" : db < 85 ? "Hangos" : "Nagyon hangos!";
+      txt(lvl, 60, 80, col, F_UI, lgfx::textdatum_t::top_center);
+      snprintf(t, sizeof(t), "max %d  átl %d", (int)dbMax, (int)dbAvg);
+      txt(t, 60, 96, C::DIM, &fonts::efontJA_10, lgfx::textdatum_t::top_center);
+      const int gx = 128, gy = 22, gw = 108, gh = 80;
+      cv.drawRect(gx, gy, gw, gh, C::LINE);
+      for (int i = 0; i < dbHN; i++) {
+        int hh = constrain((int)((dbHist[i] - 20) / 70.0f * (gh - 2)), 1, gh - 2);
+        float qq = (dbHist[i] - 20) / 70.0f;
+        cv.fillRect(gx + 1 + i * (gw - 2) / 60, gy + gh - 1 - hh, std::max(1, (gw - 2) / 60), hh, qq < 0.5f ? C::OK : (qq < 0.75f ? C::ACC2 : C::BAD));
+      }
+      txt("15 mp", gx + gw - 2, gy + 2, C::DIM, &fonts::Font0, lgfx::textdatum_t::top_right);
+    } else if (view == 1) {
       for (int i = 1; i < 5; i++) cv.drawFastHLine(0, y0 + h * i / 5, SCR_W, rgb(14, 24, 40));
       for (int b = 0; b < BANDS; b++) {
         int x = x0 + b * (bw + 1);
@@ -121,7 +233,13 @@ struct SpectrumApp : App {
           cv.fillRect(c * cw, y0 + h - (b + 1) * h / BANDS, cw, h / BANDS + 1, heat(wf[b][col] / 255.0f));
       }
     }
-    drawHint(waterfall ? "space oszlopok   esc vissza" : "space vízesés nézet   esc vissza");
+    if (recOn) {
+      uint32_t s = (millis() - recStart) / 1000;
+      snprintf(t, sizeof(t), "● FELVÉTEL %02u:%02u", (unsigned)(s / 60), (unsigned)(s % 60));
+      if ((millis() / 500) % 2) cv.fillRoundRect(140, BAR_H + 3, 96, 13, 4, C::BAD);
+      txt(t, 188, BAR_H + 3, C::TEXT, &fonts::efontJA_10, lgfx::textdatum_t::top_center);
+    }
+    drawHint(recOn ? "r: felvétel leállítása   space: nézet" : "r: felvétel  f: felvételek  space: nézet");
   }
 };
 

@@ -4,13 +4,16 @@
 #include "ui.h"
 #include "mesh.h"
 void applyRotation();
+extern const char* WALL_TXT[];
+App* aboutAppPtr();
 
 struct SettingsApp : App {
   int sel = 0, top = 0;
   bool info = false;
   int iscroll = 0;
   bool confirmWipe = false;
-  enum { BRIGHT, VOLUME, CLICK, AUTOWIFI, AUTOMESH, SLEEP, FLIP, INFO, FORGET, RESTART, COUNT };
+  enum { THEME, WALL, DASH, BRIGHT, SLEEP, FLIP, VOLUME, CLICK, AUTOWIFI, AUTOMESH, FORGET, INFO, ABOUT, RESTART, COUNT };
+  static const int PAGE1 = 6;   // 1. lap: megjelenés, 2. lap: rendszer
 
   const char* title() override { return "Beállítások"; }
   void enter() override { info = false; confirmWipe = false; }
@@ -23,6 +26,9 @@ struct SettingsApp : App {
       case AUTOWIFI: S.autoWifi = !S.autoWifi; break;
       case AUTOMESH: S.autoMesh = !S.autoMesh; break;
       case FLIP:     S.flip = !S.flip; applyRotation(); break;
+      case THEME:    setTheme((S.theme + N_THEMES + d) % N_THEMES); break;
+      case WALL:     S.wall = (S.wall + 5 + d) % 5; break;
+      case DASH:     S.dashHome = !S.dashHome; break;
       case SLEEP:    S.sleepIdx = (S.sleepIdx + 4 + d) % 4; break;
       default: return;
     }
@@ -63,10 +69,12 @@ struct SettingsApp : App {
     if (k.esc) return false;
     if (k.up)   sel = (sel + COUNT - 1) % COUNT;
     if (k.down) sel = (sel + 1) % COUNT;
+    if (k.tab)  sel = sel < PAGE1 ? PAGE1 : 0;
     if (k.left)  change(-1);
     if (k.right) change(+1);
     if (k.enter) {
       if (sel == INFO) { info = true; iscroll = 0; }
+      else if (sel == ABOUT) { g_next = aboutAppPtr(); }
       else if (sel == FORGET) confirmWipe = true;
       else if (sel == RESTART) {
         cv.fillScreen(C::BLACK); cv.pushSprite(0, 0);
@@ -87,20 +95,31 @@ struct SettingsApp : App {
       drawHint("; . görget   esc vissza");
       return;
     }
-    drawStatus("Beállítások");
-    std::vector<String> L = {"Fényerő", "Hangerő", "Billentyűhang", "WiFi auto-csatlakozás", "C6L auto-csatlakozás",
-                             "Képernyő kikapcsolás", "Kép forgatása", "Rendszerinfó", "Mentett WiFi törlése", "Újraindítás"};
+    bool p1 = sel < PAGE1;
+    drawStatus(p1 ? "Beállítások · Megjelenés" : "Beállítások · Rendszer");
     String br;
     for (int i = 0; i < 5; i++) br += (i <= S.bright) ? "#" : "-";
-    std::vector<String> R = {br, VOL_TXT[S.volume], S.click ? "Be" : "Ki", S.autoWifi ? "Be" : "Ki", S.autoMesh ? "Be" : "Ki",
-                             SLEEP_TXT[S.sleepIdx], S.flip ? "180°" : "Normál", ">", S.ssid.length() ? S.ssid : String("nincs"), ">"};
-    drawList(L, sel, top, BAR_H + 4, 6, &R);
+    const char* L[COUNT] = {"Téma", "Asztali háttér", "Kezdőlap widgetekkel", "Fényerő", "Képernyő kikapcsolás", "Kép forgatása",
+                            "Hangerő", "Billentyűhang", "WiFi auto-csatlakozás", "C6L auto-csatlakozás", "Mentett WiFi törlése", "Rendszerinfó", "Névjegy · Impresszum · ÁSZF", "Újraindítás"};
+    String R[COUNT] = {THEMES[S.theme].name, WALL_TXT[S.wall], S.dashHome ? "Be" : "Ki", br, SLEEP_TXT[S.sleepIdx], S.flip ? "180°" : "Normál",
+                       VOL_TXT[S.volume], S.click ? "Be" : "Ki", S.autoWifi ? "Be" : "Ki", S.autoMesh ? "Be" : "Ki", S.ssid.length() ? S.ssid : String("nincs"), ">", ">", ">"};
+    int a0 = p1 ? 0 : PAGE1, b0 = p1 ? PAGE1 : COUNT;
+    for (int i = a0; i < b0; i++) {
+      int y = BAR_H + 3 + (i - a0) * 13;
+      bool s = i == sel;
+      if (s) { cv.fillRoundRect(3, y, 232, 13, 3, C::PANEL2); cv.fillRoundRect(3, y + 2, 3, 9, 1, C::ACC); }
+      txt(L[i], 10, y + 1, s ? C::TEXT : C::DIM, &fonts::efontJA_10);
+      txt(R[i], 230, y + 1, s ? C::ACC : C::DIM, &fonts::efontJA_10, lgfx::textdatum_t::top_right);
+    }
+    if (p1) {   // téma-előnézet
+      for (int k = 0; k < N_THEMES; k++) cv.fillRoundRect(150 + k * 14, 100, 12, 12, 3, k == S.theme ? C::TEXT : rgb(THEMES[k].c[7][0], THEMES[k].c[7][1], THEMES[k].c[7][2]));
+    }
     if (confirmWipe) {
       drawPanelBox(30, 40, 180, 44);
       txt("Törlöd a mentett WiFi-t?", SCR_W / 2, 48, C::TEXT, F_UI, lgfx::textdatum_t::top_center);
       txt("enter igen / bármi más mégse", SCR_W / 2, 64, C::DIM, F_UI, lgfx::textdatum_t::top_center);
     }
-    drawHint(", / állít   enter választ   esc vissza");
+    drawHint(", / állít  enter választ  tab lap  esc");
   }
 };
 

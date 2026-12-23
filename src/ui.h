@@ -25,7 +25,7 @@ static void drawAirMark(int cx, int y) {
     txt(L[i], cx + (i - 1) * 16, y + 5, C::ACC, &fonts::FreeSansBold9pt7b, lgfx::textdatum_t::top_center);
 }
 
-enum IconId { IC_MESH, IC_NOTES, IC_CALC, IC_FILES, IC_WIFI, IC_CLOCK, IC_SNAKE, IC_SETTINGS, IC_ABOUT, IC_BLE, IC_IR, IC_SPECTRUM, IC_LEVEL, IC_MATRIX };
+enum IconId { IC_MESH, IC_NOTES, IC_CALC, IC_FILES, IC_WIFI, IC_CLOCK, IC_SNAKE, IC_SETTINGS, IC_ABOUT, IC_BLE, IC_IR, IC_SPECTRUM, IC_LEVEL, IC_MATRIX, IC_NETSCOPE, IC_WEATHER, IC_FX, IC_MAZE, IC_GATOR, IC_SCOPE };
 
 static uint16_t lighten(uint16_t c, int amt) {
   int r = ((c >> 11) & 31) * 255 / 31, g = ((c >> 5) & 63) * 255 / 63, b = (c & 31) * 255 / 31;
@@ -122,6 +122,36 @@ static void drawIcon(int id, int cx, int cy, uint16_t col, bool sel) {
       txt("01", cx, cy - 6, C::OK, &fonts::Font0, lgfx::textdatum_t::middle_center);
       txt("D8", cx - 3, cy + 2, W, &fonts::Font0, lgfx::textdatum_t::middle_center);
       txt("2>", cx + 3, cy + 10, C::ACC, &fonts::Font0, lgfx::textdatum_t::middle_center);
+      break;
+    case IC_NETSCOPE:   // radar
+      cv.drawCircle(cx, cy, 12, W); cv.drawCircle(cx, cy, 7, W);
+      cv.fillArc(cx, cy, 12, 0, 300, 340, C::OK);
+      cv.drawLine(cx, cy, cx + 9, cy - 8, W);
+      cv.fillCircle(cx - 5, cy + 4, 2, C::ACC2); cv.fillCircle(cx + 6, cy + 5, 2, C::ACC2);
+      break;
+    case IC_WEATHER:
+      cv.fillCircle(cx - 4, cy - 4, 7, rgb(255, 200, 40));
+      cv.fillCircle(cx - 2, cy + 5, 5, W); cv.fillCircle(cx + 5, cy + 3, 7, W); cv.fillRoundRect(cx - 7, cy + 4, 20, 7, 3, W);
+      break;
+    case IC_FX:
+      txt("Ft", cx - 2, cy + 1, W, &fonts::FreeSansBold12pt7b, lgfx::textdatum_t::middle_center);
+      cv.drawLine(cx + 6, cy - 12, cx + 12, cy - 6, C::OK); cv.drawLine(cx + 12, cy - 12, cx + 12, cy - 6, C::OK); cv.drawLine(cx + 6, cy - 6, cx + 12, cy - 6, C::OK);
+      break;
+    case IC_MAZE:
+      cv.drawRect(cx - 12, cy - 12, 24, 24, W);
+      cv.drawFastHLine(cx - 12, cy - 4, 14, W); cv.drawFastVLine(cx + 2, cy - 4, 10, W);
+      cv.drawFastHLine(cx - 6, cy + 5, 18, W); cv.drawFastVLine(cx - 6, cy - 12, 4, W);
+      cv.fillCircle(cx - 8, cy + 8, 3, C::ACC2);
+      break;
+    case IC_GATOR:
+      cv.fillRoundRect(cx - 13, cy - 4, 26, 12, 5, rgb(90, 200, 90));
+      cv.fillRoundRect(cx - 2, cy - 9, 15, 9, 4, rgb(90, 200, 90));
+      cv.fillCircle(cx + 3, cy - 7, 3, W); cv.fillCircle(cx + 3, cy - 7, 1, C::BLACK);
+      for (int i = 0; i < 4; i++) cv.fillTriangle(cx - 1 + i * 3, cy, cx + 1 + i * 3, cy, cx + i * 3, cy + 2, W);
+      break;
+    case IC_SCOPE:
+      cv.drawRect(cx - 13, cy - 10, 26, 20, W);
+      for (int i = 0; i < 24; i++) { int y = cy + (int)(sinf(i * 0.55f) * 6); cv.drawPixel(cx - 12 + i, y, C::OK); cv.drawPixel(cx - 12 + i, y + 1, C::OK); }
       break;
     case IC_ABOUT:
       cv.fillCircle(cx, cy - 8, 3, W);

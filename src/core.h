@@ -48,6 +48,11 @@ struct Settings {
   uint8_t  sleepIdx = 1;     // 0..3
   uint8_t  volume   = 2;     // 0..3
   uint16_t snakeHi  = 0;
+  uint8_t  theme    = 0;     // THEMES index
+  uint8_t  wall     = 0;     // asztali háttér
+  bool     dashHome = true;  // kezdőlap widgetekkel
+  float    lat = 47.687f, lon = 17.635f;   // időjárás helye (alap: Győr)
+  String   city = "Győr";
   String   ssid, pass;
 };
 static Settings S;
@@ -67,6 +72,13 @@ static void loadSettings() {
   S.sleepIdx = prefs.getUChar("sl", 1);
   S.volume   = prefs.getUChar("vo", 2);
   S.snakeHi  = prefs.getUShort("sh", 0);
+  S.theme    = prefs.getUChar("th", 0);
+  S.wall     = prefs.getUChar("wa", 0);
+  S.dashHome = prefs.getBool("dh", true);
+  S.lat      = prefs.getFloat("la", 47.687f);
+  S.lon      = prefs.getFloat("lo", 17.635f);
+  S.city     = prefs.getString("ci", "Győr");
+  if (S.theme >= N_THEMES) S.theme = 0;
   S.ssid     = prefs.getString("ss", "");
   S.pass     = prefs.getString("pw", "");
   if (S.bright > 4) S.bright = 3;
@@ -82,6 +94,12 @@ static void saveSettings() {
   prefs.putUChar("sl", S.sleepIdx);
   prefs.putUChar("vo", S.volume);
   prefs.putUShort("sh", S.snakeHi);
+  prefs.putUChar("th", S.theme);
+  prefs.putUChar("wa", S.wall);
+  prefs.putBool("dh", S.dashHome);
+  prefs.putFloat("la", S.lat);
+  prefs.putFloat("lo", S.lon);
+  prefs.putString("ci", S.city);
   prefs.putString("ss", S.ssid);
   prefs.putString("pw", S.pass);
 }
@@ -258,13 +276,17 @@ static bool nowTm(struct tm& t) {
 static void toast(const char* m, uint32_t ms = 1400) { toastMsg = hu(m); toastUntil = millis() + ms; }
 
 // ---------------------------------------------------------------- UI elemek
+static uint16_t bgLine[SCR_H];
+static void buildBg() {
+  uint8_t r0, g0, b0, r1, g1, b1;
+  themeRGB(S.theme, 0, r0, g0, b0);
+  themeRGB(S.theme, 1, r1, g1, b1);
+  for (int y = 0; y < SCR_H; y++)
+    bgLine[y] = rgb(r0 + (r1 - r0) * y / SCR_H, g0 + (g1 - g0) * y / SCR_H, b0 + (b1 - b0) * y / SCR_H);
+}
+static void setTheme(int i) { S.theme = i; applyTheme(i); buildBg(); }
 static void drawBg() {
-  for (int y = 0; y < SCR_H; y++) {
-    uint8_t r = 4 + (12 - 4) * y / SCR_H;
-    uint8_t g = 8 + (24 - 8) * y / SCR_H;
-    uint8_t b = 18 + (46 - 18) * y / SCR_H;
-    cv.drawFastHLine(0, y, SCR_W, rgb(r, g, b));
-  }
+  for (int y = 0; y < SCR_H; y++) cv.drawFastHLine(0, y, SCR_W, bgLine[y]);
 }
 
 static void drawWifiMini(int x, int y, bool on) {

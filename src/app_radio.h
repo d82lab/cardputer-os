@@ -1,5 +1,6 @@
 // D82 Air - BLE radar (Bluetooth eszközkereső) és IR távirányító (Samsung TV)
 #pragma once
+#include "soc/gpio_reg.h"
 #include "core.h"
 #include <NimBLEDevice.h>
 #include <mutex>
@@ -132,15 +133,38 @@ struct BleRadarApp : App {
 // Cardputer / Cardputer ADV IR LED: GPIO44. Samsung32 protokoll (Samsung TV, cím 0x07).
 #define D82_IR_PIN 44
 
+// Az IR jelet GPIO bit-bang adja (ciklusszámlálós időzítéssel), nem LEDC-vel:
+// a LEDC csatorna ütközhetett a kijelző háttérvilágítás-PWM-jével / az UART0 RX lábbal,
+// ami lefagyasztotta a rendszert. Így nincs semmilyen periféria-foglalás.
 static bool irReady = false;
+static uint32_t irPeriod = 0, irOn = 0, irCpm = 240;
 static void irBegin() {
   if (irReady) return;
-  ledcAttach(D82_IR_PIN, 38000, 8);
-  ledcWrite(D82_IR_PIN, 0);
+  pinMode(D82_IR_PIN, OUTPUT);
+  digitalWrite(D82_IR_PIN, LOW);
+  irCpm = ESP.getCpuFreqMHz();
+  irPeriod = irCpm * 1000000UL / 38000UL;   // 38 kHz vivő
+  irOn = irPeriod / 3;                       // ~33% kitöltés
   irReady = true;
 }
-static inline void irMark(uint32_t us)  { ledcWrite(D82_IR_PIN, 85); delayMicroseconds(us); }
-static inline void irSpace(uint32_t us) { ledcWrite(D82_IR_PIN, 0);  delayMicroseconds(us); }
+static inline void irHi() { REG_WRITE(GPIO_OUT1_W1TS_REG, 1UL << (D82_IR_PIN - 32)); }
+static inline void irLo() { REG_WRITE(GPIO_OUT1_W1TC_REG, 1UL << (D82_IR_PIN - 32)); }
+static inline void irMark(uint32_t us) {
+  uint32_t start = ESP.getCycleCount(), total = us * irCpm, t = 0;
+  while (t < total) {
+    irHi();
+    while (ESP.getCycleCount() - start < t + irOn) {}
+    irLo();
+    t += irPeriod;
+    while (ESP.getCycleCount() - start < t) {}
+  }
+}
+static inline void irSpace(uint32_t us) {
+  irLo();
+  if (!us) return;
+  uint32_t start = ESP.getCycleCount(), total = us * irCpm;
+  while (ESP.getCycleCount() - start < total) {}
+}
 
 static void irSamsung(uint8_t addr, uint8_t cmd) {
   irBegin();
@@ -180,10 +204,12 @@ struct IrApp : App {
   int flash = -1;
   uint32_t flashUntil = 0;
   const char* title() override { return "IR távirányító"; }
+  uint32_t lastSend = 0;
   void send(int i) {
+    // nyomva tartott gombnál (ismétlés) ne küldjön sorozatban – ettől akadt meg minden
+    if (millis() - lastSend < 300) return;
     irSamsung(0x07, SAMSUNG_BTNS[i].cmd);
-    delay(40);
-    irSamsung(0x07, SAMSUNG_BTNS[i].cmd);   // ismetles a biztos vetelert
+    lastSend = millis();
     flash = i; flashUntil = millis() + 180;
   }
   bool onKey(const Key& k) override {
